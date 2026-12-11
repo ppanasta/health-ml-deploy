@@ -39,9 +39,9 @@ echo "==> Entra ID app + federated credential for GitHub Actions"
 APP_ID="$(az ad app create --display-name "$APP_NAME" --query appId -o tsv)"
 az ad sp create --id "$APP_ID" -o none 2>/dev/null || true
 az ad app federated-credential create --id "$APP_ID" --parameters "{
-  \"name\": \"github-production\",
+  \"name\": \"github-main\",
   \"issuer\": \"https://token.actions.githubusercontent.com\",
-  \"subject\": \"repo:${GITHUB_REPO}:environment:production\",
+  \"subject\": \"repo:${GITHUB_REPO}:ref:refs/heads/main\",
   \"audiences\": [\"api://AzureADTokenExchange\"]
 }" -o none
 
@@ -53,8 +53,8 @@ az role assignment create --assignee "$APP_ID" \
 
 cat <<EOF
 
-Done. Add these as GitHub *variables* on the 'production' environment
-(Settings > Environments > production > Environment variables):
+Done. Add these as GitHub repository *variables*
+(Settings > Secrets and variables > Actions > Variables tab > New repository variable):
 
   AZURE_CLIENT_ID=$APP_ID
   AZURE_TENANT_ID=$TENANT_ID
@@ -67,11 +67,10 @@ EOF
 if command -v gh >/dev/null 2>&1; then
   read -r -p "Set them now with the gh CLI? [y/N] " ok
   if [[ "$ok" =~ ^[Yy]$ ]]; then
-    gh api -X PUT "repos/$GITHUB_REPO/environments/production" >/dev/null
     for kv in "AZURE_CLIENT_ID=$APP_ID" "AZURE_TENANT_ID=$TENANT_ID" \
               "AZURE_SUBSCRIPTION_ID=$SUBSCRIPTION_ID" "ACR_NAME=$ACR" \
               "AKS_RESOURCE_GROUP=$RG" "AKS_CLUSTER_NAME=$AKS"; do
-      gh variable set "${kv%%=*}" --env production --repo "$GITHUB_REPO" --body "${kv#*=}"
+      gh variable set "${kv%%=*}" --repo "$GITHUB_REPO" --body "${kv#*=}"
     done
     echo "GitHub variables set."
   fi

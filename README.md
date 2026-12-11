@@ -15,7 +15,7 @@ flowchart LR
         B --> C[docker build]
         C --> D[container<br/>smoke test]
     end
-    subgraph CD["main only, env: production"]
+    subgraph CD["main only"]
         E[OIDC login<br/>to Azure] --> F[push image<br/>to ACR]
         F --> G[kubectl apply<br/>to AKS]
         G --> H{rollout OK?}
@@ -68,7 +68,7 @@ Example response:
 ## Deploy to Azure
 
 1. `az login`, then `GITHUB_REPO=<you>/health-ml-deploy ./infra/bootstrap.sh` (~5 min).
-2. Add the variables it prints to the `production` environment in GitHub (the script can do this for you with `gh`). Optionally add yourself as a required reviewer on that environment for a manual approval step.
+2. Add the variables it prints as repository variables in GitHub: Settings > Secrets and variables > Actions > Variables (the script can do this for you with `gh`).
 3. Push to `main`. The pipeline tests, trains, builds, pushes to ACR and rolls out to AKS.
 4. Try it: `kubectl port-forward -n ml-service svc/ml-service 8080:80`, then send `scripts/sample_request.json` to `localhost:8080/v1/predict`.
 5. When done: `./infra/teardown.sh` (the cluster costs roughly €40/month if left running).

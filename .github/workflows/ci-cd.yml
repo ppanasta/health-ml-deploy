@@ -77,14 +77,13 @@ jobs:
 
   # ---------------------------------------------------------------------------
   # main only: push to Azure Container Registry and roll out to AKS.
-  # Auth uses GitHub OIDC -> Entra ID federated credential (no stored secrets).
-  # The `production` environment can require a manual approval.
+  # Auth uses GitHub OIDC -> Entra ID federated credential (no stored secrets),
+  # trusted only for pushes to main. Settings come from repository variables.
   # ---------------------------------------------------------------------------
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
-    environment: production
     permissions:
       id-token: write
       contents: read
