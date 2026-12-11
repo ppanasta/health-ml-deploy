@@ -1,0 +1,142 @@
+name: ci-cd
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Runs on every PR and push: lint, test, train with quality gate, build and
+  # smoke-test the container. Nothing here needs cloud credentials.
+  # ---------------------------------------------------------------------------
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Lint
+        run: |
+          ruff check .
+          ruff format --check .
+
+      - name: Unit and API tests
+        run: pytest
+
+      - name: Train model (fails the build if the quality gate is not met)
+        run: |
+          export MODEL_VERSION="1.0.${GITHUB_RUN_NUMBER}+${GITHUB_SHA::7}"
+          PYTHONPATH=src python -m ml_service.train --output-dir models
+          cat models/metadata.json
+
+      - name: Build image
+        run: docker build -t ml-service:${{ github.sha }} .
+
+      - name: Container smoke test
+        run: |
+          docker run -d --name svc -p 8000:8000 ml-service:${{ github.sha }}
+          for i in $(seq 1 30); do curl -sf localhost:8000/health/ready && break; sleep 1; done
+          curl -sf localhost:8000/health/ready
+          curl -sf -X POST localhost:8000/v1/predict \
+            -H 'content-type: application/json' -d @scripts/sample_request.json | tee response.json
+          grep -q '"label":"malignant"' response.json
+          docker logs svc
+          docker rm -f svc
+
+      # Build once, promote the exact same image: the release job pushes this
+      # tarball instead of rebuilding, so what was tested is what ships.
+      - name: Save image
+        if: github.ref == 'refs/heads/main'
+        run: docker save ml-service:${{ github.sha }} | gzip > image.tar.gz
+
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main'
+        with:
+          name: release-bundle
+          path: |
+            image.tar.gz
+            models/metadata.json
+          retention-days: 7
+
+  # ---------------------------------------------------------------------------
+  # main only: push to Azure Container Registry and roll out to AKS.
+  # Auth uses GitHub OIDC -> Entra ID federated credential (no stored secrets).
+  # The `production` environment can require a manual approval.
+  # ---------------------------------------------------------------------------
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      IMAGE: ${{ vars.ACR_NAME }}.azurecr.io/ml-service:${{ github.sha }}
+      NAMESPACE: ml-service
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-bundle
+
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Push image to ACR
+        run: |
+          az acr login --name "${{ vars.ACR_NAME }}"
+          gunzip -c image.tar.gz | docker load
+          docker tag ml-service:${{ github.sha }} "$IMAGE"
+          docker push "$IMAGE"
+
+      - uses: azure/aks-set-context@v4
+        with:
+          resource-group: ${{ vars.AKS_RESOURCE_GROUP }}
+          cluster-name: ${{ vars.AKS_CLUSTER_NAME }}
+
+      - name: Deploy
+        run: |
+          # Pin the image to this commit's tag (same effect as `kustomize edit set image`)
+          sed -i "s|newName: ml-service|newName: ${IMAGE%:*}|; s|newTag: latest|newTag: ${GITHUB_SHA}|" k8s/kustomization.yaml
+          kubectl apply -k k8s
+
+      - name: Wait for rollout (auto-rollback on failure)
+        run: |
+          if ! kubectl rollout status deployment/ml-service -n "$NAMESPACE" --timeout=180s; then
+            echo "::error::Rollout failed, rolling back"
+            kubectl describe pods -n "$NAMESPACE" -l app=ml-service | tail -40
+            kubectl rollout undo deployment/ml-service -n "$NAMESPACE"
+            kubectl rollout status deployment/ml-service -n "$NAMESPACE" --timeout=180s
+            exit 1
+          fi
+
+      - name: Post-deploy smoke test
+        run: |
+          kubectl port-forward -n "$NAMESPACE" svc/ml-service 8080:80 &
+          sleep 3
+          curl -sf localhost:8080/health/ready
+          curl -sf -X POST localhost:8080/v1/predict \
+            -H 'content-type: application/json' -d @scripts/sample_request.json
+          echo "Deployed model: $(jq -r .model_version models/metadata.json)" >> "$GITHUB_STEP_SUMMARY"

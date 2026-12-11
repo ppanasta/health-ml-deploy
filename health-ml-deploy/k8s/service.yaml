@@ -1,0 +1,14 @@
+# ClusterIP keeps the model private to the cluster. For a public demo URL,
+# change type to LoadBalancer (and add auth / an ingress with TLS for anything real).
+apiVersion: v1
+kind: Service
+metadata:
+  name: ml-service
+spec:
+  type: ClusterIP
+  selector:
+    app: ml-service
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
