@@ -60,14 +60,12 @@ jobs:
           docker logs svc
           docker rm -f svc
 
-      # Build once, promote the exact same image: the release job pushes this
-      # tarball instead of rebuilding, so what was tested is what ships.
+      # Build once, deploy the exact same image: the Kubernetes job loads this
+      # tarball instead of rebuilding, so what was tested is what gets deployed.
       - name: Save image
-        if: github.ref == 'refs/heads/main'
         run: docker save ml-service:${{ github.sha }} | gzip > image.tar.gz
 
       - uses: actions/upload-artifact@v4
-        if: github.ref == 'refs/heads/main'
         with:
           name: release-bundle
           path: |
@@ -76,20 +74,16 @@ jobs:
           retention-days: 7
 
   # ---------------------------------------------------------------------------
-  # main only: push to Azure Container Registry and roll out to AKS.
-  # Auth uses GitHub OIDC -> Entra ID federated credential (no stored secrets),
-  # trusted only for pushes to main. Settings come from repository variables.
+  # Deploy to a real Kubernetes cluster (kind) and test it through the Service:
+  # same manifests, rollout checks with automatic rollback, and a smoke test.
+  # Uses scripts/local_k8s.py, the same script you run on your laptop.
   # ---------------------------------------------------------------------------
-  release:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+  deploy-k8s:
     needs: build
     runs-on: ubuntu-latest
-    permissions:
-      id-token: write
-      contents: read
     env:
-      IMAGE: ${{ vars.ACR_NAME }}.azurecr.io/ml-service:${{ github.sha }}
-      NAMESPACE: ml-service
+      IMAGE: ml-service:${{ github.sha }}
+      KIND_CLUSTER: ml-demo
     steps:
       - uses: actions/checkout@v4
 
@@ -97,45 +91,24 @@ jobs:
         with:
           name: release-bundle
 
-      - uses: azure/login@v2
+      - name: Create kind cluster
+        uses: helm/kind-action@v1
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          cluster_name: ml-demo
+          wait: 120s
 
-      - name: Push image to ACR
+      - name: Load image
+        run: gunzip -c image.tar.gz | docker load
+
+      - name: Deploy, wait for rollout, smoke test
+        run: python3 scripts/local_k8s.py up --image "$IMAGE" --no-build
+
+      - name: Cluster state
+        if: always()
+        run: python3 scripts/local_k8s.py status
+
+      - name: Summary
         run: |
-          az acr login --name "${{ vars.ACR_NAME }}"
-          gunzip -c image.tar.gz | docker load
-          docker tag ml-service:${{ github.sha }} "$IMAGE"
-          docker push "$IMAGE"
-
-      - uses: azure/aks-set-context@v4
-        with:
-          resource-group: ${{ vars.AKS_RESOURCE_GROUP }}
-          cluster-name: ${{ vars.AKS_CLUSTER_NAME }}
-
-      - name: Deploy
-        run: |
-          # Pin the image to this commit's tag (same effect as `kustomize edit set image`)
-          sed -i "s|newName: ml-service|newName: ${IMAGE%:*}|; s|newTag: latest|newTag: ${GITHUB_SHA}|" k8s/kustomization.yaml
-          kubectl apply -k k8s
-
-      - name: Wait for rollout (auto-rollback on failure)
-        run: |
-          if ! kubectl rollout status deployment/ml-service -n "$NAMESPACE" --timeout=180s; then
-            echo "::error::Rollout failed, rolling back"
-            kubectl describe pods -n "$NAMESPACE" -l app=ml-service | tail -40
-            kubectl rollout undo deployment/ml-service -n "$NAMESPACE"
-            kubectl rollout status deployment/ml-service -n "$NAMESPACE" --timeout=180s
-            exit 1
-          fi
-
-      - name: Post-deploy smoke test
-        run: |
-          kubectl port-forward -n "$NAMESPACE" svc/ml-service 8080:80 &
-          sleep 3
-          curl -sf localhost:8080/health/ready
-          curl -sf -X POST localhost:8080/v1/predict \
-            -H 'content-type: application/json' -d @scripts/sample_request.json
-          echo "Deployed model: $(jq -r .model_version models/metadata.json)" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Deployed to Kubernetes (kind)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Image: \`$IMAGE\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Model: \`$(jq -r .model_version models/metadata.json)\`" >> "$GITHUB_STEP_SUMMARY"

@@ -1,4 +1,4 @@
-.PHONY: install test lint train serve docker-build docker-run predict
+.PHONY: install test lint train serve docker-build docker-run predict k8s-up k8s-status k8s-predict k8s-down
 
 install:
 	pip install -r requirements-dev.txt
@@ -24,3 +24,15 @@ docker-run: docker-build
 predict:
 	curl -s -X POST localhost:8000/v1/predict -H 'content-type: application/json' \
 	  -d @scripts/sample_request.json | python -m json.tool
+
+k8s-up:
+	python scripts/local_k8s.py up
+
+k8s-status:
+	python scripts/local_k8s.py status
+
+k8s-predict:
+	python scripts/local_k8s.py predict
+
+k8s-down:
+	python scripts/local_k8s.py down

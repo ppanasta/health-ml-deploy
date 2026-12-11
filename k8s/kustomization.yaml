@@ -11,7 +11,7 @@ labels:
       app.kubernetes.io/name: ml-service
       app.kubernetes.io/part-of: health-ml-deploy
 images:
-  # CI rewrites newName/newTag to <acr>.azurecr.io/ml-service:<git-sha>
+  # scripts/local_k8s.py swaps ml-service:latest for the tag it just built
   - name: ml-service
     newName: ml-service
     newTag: latest
