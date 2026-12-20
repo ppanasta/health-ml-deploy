@@ -120,7 +120,7 @@ Things worth trying for a demo:
 - **Cloud-portable.** The manifests are plain Kubernetes: the same `k8s/` folder deploys to AKS, EKS or GKE once the image is pushed to that cloud's registry.
 - **Hardened pods.** Non-root, read-only root filesystem, all Linux capabilities dropped, resource requests/limits, HPA on CPU, and a PodDisruptionBudget for node maintenance.
 
-## What I'd add next
+## TODO NEXT
 
 - **Managed cluster:** push the image to a cloud registry and deploy the same manifests to AKS/EKS/GKE, with OIDC login from GitHub Actions (no stored secrets).
 - **Monitoring:** Prometheus metrics (latency, request volume, prediction distribution) and a Grafana dashboard with alerts.
